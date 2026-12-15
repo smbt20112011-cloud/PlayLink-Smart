@@ -1161,8 +1161,8 @@ void SrtlaDock::stopOutput()
 {
 	running_ = false;
 	if (output_) {
-		if (auto *signals = obs_output_get_signal_handler(output_))
-			signal_handler_disconnect(signals, "stop", srtla_dock_on_output_stop, this);
+		if (auto *stop_handler = obs_output_get_signal_handler(output_))
+			signal_handler_disconnect(stop_handler, "stop", srtla_dock_on_output_stop, this);
 	}
 	if (output_ && obs_output_active(output_))
 		obs_output_stop(output_);
@@ -1467,7 +1467,7 @@ static void srtla_dock_on_output_stop(void *param, calldata_t *cd)
 
 void SrtlaDock::onOutputStopped(struct obs_output *output, int code, const QString &error)
 {
-	// Ignore stale signals (user pressed Stop, or the output was recreated).
+	// Ignore stale stop signals (user pressed Stop, or the output was recreated).
 	if (!running_ || !output_ || output != output_)
 		return;
 	QString detail = error;
@@ -1599,9 +1599,9 @@ void SrtlaDock::toggleOutput()
 		state_->setText(tr("Error: OBS output unavailable"));
 		return;
 	}
-	if (auto *signals = obs_output_get_signal_handler(output_)) {
-		signal_handler_disconnect(signals, "stop", srtla_dock_on_output_stop, this);
-		signal_handler_connect(signals, "stop", srtla_dock_on_output_stop, this);
+	if (auto *stop_handler = obs_output_get_signal_handler(output_)) {
+		signal_handler_disconnect(stop_handler, "stop", srtla_dock_on_output_stop, this);
+		signal_handler_connect(stop_handler, "stop", srtla_dock_on_output_stop, this);
 	}
 	obs_output_set_video_encoder(output_, video_encoder);
 	obs_output_set_audio_encoder(output_, audio_encoder, 0);
