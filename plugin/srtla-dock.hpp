@@ -32,6 +32,7 @@ public:
 
 	void refreshAdapters();
 	void stopOutput();
+	void onOutputStopped(struct obs_output *output, int code, const QString &error);
 	void reloadProfile();
 	bool sharesEncoderWith(struct obs_output *other) const;
 	QByteArray websocketStatusJson();

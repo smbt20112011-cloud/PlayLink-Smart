@@ -36,6 +36,7 @@
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTimer>
+#include <QMetaObject>
 #include <QVBoxLayout>
 #include <QGridLayout>
 
@@ -1154,9 +1155,15 @@ bool SrtlaDock::sharesEncoderWith(obs_output_t *other) const
 	return audio && audio == other_audio;
 }
 
+static void srtla_dock_on_output_stop(void *param, calldata_t *cd);
+
 void SrtlaDock::stopOutput()
 {
 	running_ = false;
+	if (output_) {
+		if (auto *signals = obs_output_get_signal_handler(output_))
+			signal_handler_disconnect(signals, "stop", srtla_dock_on_output_stop, this);
+	}
 	if (output_ && obs_output_active(output_))
 		obs_output_stop(output_);
 	// Profile-bound OBS objects must not survive a profile transition (or be
@@ -1444,6 +1451,35 @@ void SrtlaDock::saveSelectedLinks()
 	save_profile_config();
 }
 
+static void srtla_dock_on_output_stop(void *param, calldata_t *cd)
+{
+	// Runs on an OBS worker thread: only copy data and queue to the UI thread.
+	auto *dock = static_cast<SrtlaDock *>(param);
+	auto *output = static_cast<obs_output_t *>(calldata_ptr(cd, "output"));
+	const int code = static_cast<int>(calldata_int(cd, "code"));
+	const char *last_error = output ? obs_output_get_last_error(output) : nullptr;
+	const QString error = last_error ? QString::fromUtf8(last_error) : QString();
+	if (!dock)
+		return;
+	QMetaObject::invokeMethod(dock, [dock, output, code, error] { dock->onOutputStopped(output, code, error); },
+				  Qt::QueuedConnection);
+}
+
+void SrtlaDock::onOutputStopped(struct obs_output *output, int code, const QString &error)
+{
+	// Ignore stale signals (user pressed Stop, or the output was recreated).
+	if (!running_ || !output_ || output != output_)
+		return;
+	QString detail = error;
+	if (detail.isEmpty() && code != OBS_OUTPUT_SUCCESS)
+		detail = tr("output stopped unexpectedly (code %1)").arg(code);
+	stopOutput();
+	if (state_ && !detail.isEmpty()) {
+		state_->setText(tr("Error: %1").arg(detail));
+		state_->setToolTip(detail);
+	}
+}
+
 void SrtlaDock::toggleOutput()
 {
 	if (running_) {
@@ -1562,6 +1598,10 @@ void SrtlaDock::toggleOutput()
 			obs_output_release(source_output);
 		state_->setText(tr("Error: OBS output unavailable"));
 		return;
+	}
+	if (auto *signals = obs_output_get_signal_handler(output_)) {
+		signal_handler_disconnect(signals, "stop", srtla_dock_on_output_stop, this);
+		signal_handler_connect(signals, "stop", srtla_dock_on_output_stop, this);
 	}
 	obs_output_set_video_encoder(output_, video_encoder);
 	obs_output_set_audio_encoder(output_, audio_encoder, 0);
