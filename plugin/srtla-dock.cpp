@@ -1552,10 +1552,22 @@ void SrtlaDock::toggleOutput()
 	}
 
 	if (secret_error_) {
+		if (custom_encoder)
+			obs_encoder_release(video_encoder);
+		if (custom_encoder && audio_encoder)
+			obs_encoder_release(audio_encoder);
+		if (source_output)
+			obs_output_release(source_output);
 		state_->setText(tr("Error: passphrase could not be loaded; enter it again"));
 		return;
 	}
 	if (!saveProfile()) {
+		if (custom_encoder)
+			obs_encoder_release(video_encoder);
+		if (custom_encoder && audio_encoder)
+			obs_encoder_release(audio_encoder);
+		if (source_output)
+			obs_output_release(source_output);
 		state_->setText(tr("Error: passphrase could not be saved"));
 		return;
 	}
@@ -1615,7 +1627,11 @@ void SrtlaDock::toggleOutput()
 	if (!obs_output_start(output_)) {
 		const char *error = obs_output_get_last_error(output_);
 		const QString detail = error && *error ? QString::fromUtf8(error) : tr("output start failed");
+		// A failed start must release the output and its encoder references.
+		// Keep the diagnostic visible after stopOutput resets the dock state.
+		stopOutput();
 		state_->setText(tr("Error: %1").arg(detail));
+		state_->setToolTip(detail);
 		return;
 	}
 	running_ = true;
