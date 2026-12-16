@@ -308,8 +308,19 @@ jobs:
           }
           $destination = Join-Path $PWD 'obs-deps-2026-07-15'
           Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
-          $header = Get-ChildItem -Path $destination -Recurse -File -Filter 'avformat.h' |
-            Where-Object { $_.FullName -match '[\\/]include[\\/]libavformat[\\/]avformat\.h        shell: pwsh
+          $header = Get-ChildItem -Path $destination -Recurse -File -Filter 'avformat.h' | Select-Object -First 1
+          if (-not $header) { throw 'FFmpeg avformat.h was not found in OBS dependencies' }
+          $ffmpegRoot = Split-Path (Split-Path (Split-Path $header.FullName -Parent) -Parent) -Parent
+          foreach ($library in @('avformat', 'avcodec', 'avutil')) {
+            $found = Get-ChildItem -Path (Join-Path $ffmpegRoot 'lib') -Recurse -File |
+              Where-Object { $_.Name -match ('^' + $library + '(-62)?\.lib$') } | Select-Object -First 1
+            if (-not $found) { throw "FFmpeg import library $library was not found under $ffmpegRoot/lib" }
+          }
+          "OBS_SRTLA_FFMPEG_ROOT=$ffmpegRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using OBS 32.2 FFmpeg development libraries from $ffmpegRoot"
+      - name: Configure Release build
+        if: matrix.platform == 'windows'
+        shell: pwsh
         env:
           OBS_PLUGIN_CMAKE_OPTIONS_PS: ${{ steps.obs-deps.outputs.PLUGIN_CMAKE_OPTIONS_PS }}
         run: |
@@ -321,9 +332,6 @@ jobs:
             '-DOBS_SRTLA_BUILD_VENDOR_SRT=ON',
             '-DOBS_SRTLA_REQUIRE_PLUGIN=ON'
           )
-          # The OBS 33 action options contain a quoted generator name
-          # (-G "Visual Studio 18 2026"), so split on whitespace outside
-          # double quotes and strip the quotes.
           $obsOptions = $env:OBS_PLUGIN_CMAKE_OPTIONS_PS
           $obsArgs = @([regex]::Matches($obsOptions, '"[^"]*"|\S+') |
             ForEach-Object { $_.Value.Trim('"') })
