@@ -41,8 +41,6 @@ struct SrtlaOutput {
 	SrtlaEngineHandle *engine = nullptr;
 	std::atomic_bool running{false};
 	std::atomic<std::uint64_t> total_bytes{0};
-	std::atomic<std::uint64_t> video_packets{0};
-	std::atomic<std::uint64_t> audio_packets{0};
 	std::atomic<int> dropped_frames{0};
 	std::mutex queue_mutex;
 	std::condition_variable queue_changed;
@@ -412,6 +410,10 @@ static void srtla_output_update(void *opaque, obs_data_t *settings)
 	if (data->pbkeylen != 16 && data->pbkeylen != 24 && data->pbkeylen != 32) data->pbkeylen = 16;
 }
 
+// Changing the bitrate of a running encoder is only safe on encoders that
+// support it.  Intel QSV fails with "Failed to reconfigure" (notably with
+// lookahead/B-frames enabled) and then aborts the whole output, so never touch
+// it while streaming.
 static bool encoder_allows_dynamic_update(obs_encoder_t *encoder)
 {
 	if (!encoder)
@@ -419,7 +421,9 @@ static bool encoder_allows_dynamic_update(obs_encoder_t *encoder)
 	if (!(obs_encoder_get_caps(encoder) & OBS_ENCODER_CAP_DYN_BITRATE))
 		return false;
 	const char *id = obs_encoder_get_id(encoder);
-	return !id || std::string(id).find("qsv") == std::string::npos;
+	if (id && strstr(id, "qsv"))
+		return false;
+	return true;
 }
 
 static void restore_shared_bitrate(SrtlaOutput *data)
@@ -941,19 +945,12 @@ static bool srtla_output_start(void *opaque)
 		restore_shared_bitrate(data);
 		return false;
 	}
-	data->video_packets.store(0);
-	data->audio_packets.store(0);
 	data->running.store(true);
-	blog(LOG_INFO, "[srtla-output] Starting encoded capture: video=%s audio=%s size=%ux%u source=%s",
-		obs_encoder_get_codec(obs_output_get_video_encoder(data->output)),
-		obs_output_get_audio_encoder(data->output, 0) ? obs_encoder_get_codec(obs_output_get_audio_encoder(data->output, 0)) : "none",
-		obs_output_get_width(data->output), obs_output_get_height(data->output), data->encoder_source.c_str());
 	try {
 		start_worker(data);
 		if (!data->capture_lifecycle->initialize_and_begin(capture_error))
 			throw std::runtime_error(capture_error);
 		data->capture_active.store(data->capture_lifecycle->active());
-		blog(LOG_INFO, "[srtla-output] OBS encoded capture started successfully");
 		start_abr_worker(data);
 	} catch (...) {
 		obs_output_set_last_error(data->output,
@@ -1000,13 +997,6 @@ static void srtla_output_encoded_packet(void *opaque, struct encoder_packet *pac
 	auto *data = static_cast<SrtlaOutput *>(opaque);
 	if (!data->running.load() || !packet || !packet->data || packet->size == 0)
 		return;
-	const auto packet_number = packet->type == OBS_ENCODER_VIDEO ?
-		data->video_packets.fetch_add(1) + 1 : data->audio_packets.fetch_add(1) + 1;
-	if (packet_number == 1) {
-		blog(LOG_INFO, "[srtla-output] First encoded %s packet received: size=%zu keyframe=%s pts=%lld",
-			packet->type == OBS_ENCODER_VIDEO ? "video" : "audio", packet->size,
-			packet->keyframe ? "yes" : "no", static_cast<long long>(packet->pts));
-	}
 	// After a reconnect the bounded queue drops everything until the next
 	// keyframe.  Do not let an intervening delta frame mark PAT/PMT as already
 	// emitted; otherwise the first accepted keyframe would lack fresh tables.
