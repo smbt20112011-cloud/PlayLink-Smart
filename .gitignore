@@ -13,3 +13,6 @@ third_party/srtla_send/target/
 *.user
 *.suo
 *.vcxproj.user
+
+# generated build-time secrets
+branding-config.hpp
