@@ -1,3 +1,41 @@
+# PlayLink Smart (OBS plugin)
+
+PlayLink Smart is a rebranded build of the SRTLA output plugin below, with a
+two-page dock:
+
+- **Simple page** (default): app name, one big Start/Stop button and a plain
+  status (Ready / Connecting / Live / Connection problem). No server details,
+  no protocol names, no settings.
+- **Advanced settings** (button at the bottom, optionally PIN-protected):
+  encoder source and custom encoders, automatic/manual/maximum bitrate,
+  network adapters, live telemetry and link history.
+
+The server address, stream ID and passphrase are **not** configurable in the UI.
+They are baked in at build time and any text shown on screen (errors, states,
+tooltips) is filtered so the server and the protocol names never appear.
+
+## Setting the server for a build (GitHub Actions)
+
+Add these under **Settings > Secrets and variables > Actions > Secrets**:
+
+| Secret | Required | Example |
+| --- | --- | --- |
+| `PLAYLINK_SERVER_URL` | yes | `srtla://your.server.example:5000` |
+| `PLAYLINK_STREAM_ID` | no | `my-stream-id` |
+| `PLAYLINK_PASSPHRASE` | no | 10-79 characters, only if the receiver uses encryption |
+| `PLAYLINK_ADVANCED_PIN` | no | PIN asked before opening Advanced settings |
+
+For a local build pass them to CMake instead, e.g.
+`-DPLAYLINK_SERVER_URL=srtla://host:5000 -DPLAYLINK_STREAM_ID=...`, or export
+them as environment variables with the same names. Optional extras:
+`PLAYLINK_LATENCY_MS` (default 2000) and `PLAYLINK_PBKEYLEN` (16, 24 or 32).
+
+> Hiding values in the UI does not make them secret: anything compiled into a
+> binary that you ship can be extracted by a determined user. Use a
+> per-customer stream ID/passphrase that your server can revoke.
+
+---
+
 # SRTLA Output for OBS
 
 Native SRTLA output for OBS Studio on Windows x64, macOS, and Linux.
@@ -48,9 +86,9 @@ transport telemetry.
 
 ## obs-websocket integration
 
-On OBS Studio 28 and later, this plugin registers the `obs-srtla-output` vendor
+On OBS Studio 28 and later, this plugin registers the `playlink-smart` vendor
 with the built-in obs-websocket server. Use the standard `CallVendorRequest`
-request with `vendorName: "obs-srtla-output"` and one of these request types:
+request with `vendorName: "playlink-smart"` and one of these request types:
 
 | Request type | Request data | Purpose |
 | --- | --- | --- |

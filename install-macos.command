@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 
-readonly PLUGIN_NAME="srtla-output.plugin"
+readonly PLUGIN_NAME="PlayLink-Smart.plugin"
 readonly SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 readonly INSTALL_DIR="${OBS_SRTLA_PLUGIN_DIR:-$HOME/Library/Application Support/obs-studio/plugins}"
 readonly INSTALL_PATH="$INSTALL_DIR/$PLUGIN_NAME"
@@ -41,10 +41,10 @@ usage() {
   cat <<'EOF'
 Usage: install-macos.command [PLUGIN_BUNDLE|RELEASE_ZIP]
 
-Installs srtla-output.plugin into the current user's OBS plugin directory,
+Installs PlayLink-Smart.plugin into the current user's OBS plugin directory,
 removes the macOS quarantine flag, and applies an ad-hoc code signature.
 
-With no argument, the script expects srtla-output.plugin next to itself.
+With no argument, the script expects PlayLink-Smart.plugin next to itself.
 Set OBS_SRTLA_PLUGIN_DIR to use a different OBS plugin directory.
 EOF
 }
@@ -70,7 +70,7 @@ fi
 source_path="${1:-$SCRIPT_DIR/$PLUGIN_NAME}"
 
 if [[ -f "$source_path" && "$source_path" == *.zip ]]; then
-  TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/srtla-output.XXXXXX")"
+  TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/PlayLink-Smart.XXXXXX")"
   ditto -x -k "$source_path" "$TEMP_DIR"
   source_path="$(find "$TEMP_DIR" -type d -name "$PLUGIN_NAME" -print -quit)"
 elif [[ -d "$source_path" && "$(basename -- "$source_path")" != "$PLUGIN_NAME" &&

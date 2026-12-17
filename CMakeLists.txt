@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
-project(srtla-output VERSION 0.1.9 LANGUAGES C CXX)
+project(PlayLink-Smart VERSION 0.1.9 LANGUAGES C CXX)
 
 set(SRTLA_PLUGIN_NAME "${PROJECT_NAME}")
 set(SRTLA_PLUGIN_BUNDLE_ID "com.broadcast-ready.${SRTLA_PLUGIN_NAME}")
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "srtla-output requires a 64-bit target")
+  message(FATAL_ERROR "PlayLink-Smart requires a 64-bit target")
 endif()
 
 set(CMAKE_C_STANDARD 11)
@@ -455,7 +455,7 @@ else()
 endif()
 
 if(OBS_SRTLA_REQUIRE_PLUGIN AND NOT TARGET ${SRTLA_PLUGIN_NAME})
-  message(FATAL_ERROR "srtla-output plugin target was not created; OBS_SRTLA_REQUIRE_PLUGIN is ON")
+  message(FATAL_ERROR "PlayLink-Smart plugin target was not created; OBS_SRTLA_REQUIRE_PLUGIN is ON")
 endif()
 
 if(OBS_SRTLA_BUILD_TESTS)
