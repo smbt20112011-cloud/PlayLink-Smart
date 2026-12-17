@@ -1,4 +1,4 @@
-name: srtla-output
+name: PlayLink-Smart
 
 on:
   workflow_dispatch:
@@ -22,6 +22,13 @@ env:
   RUST_VERSION: "1.88.0"
   # OBS source tag used to build the OBS 33 SDK where no prebuilt one exists.
   OBS33_SOURCE_VERSION: "33.0.1"
+  # PlayLink Smart: server details are baked into the plugin at build time and
+  # never shown in the UI. Define these under
+  # Settings > Secrets and variables > Actions > Secrets.
+  PLAYLINK_SERVER_URL: ${{ secrets.PLAYLINK_SERVER_URL }}
+  PLAYLINK_STREAM_ID: ${{ secrets.PLAYLINK_STREAM_ID }}
+  PLAYLINK_PASSPHRASE: ${{ secrets.PLAYLINK_PASSPHRASE }}
+  PLAYLINK_ADVANCED_PIN: ${{ secrets.PLAYLINK_ADVANCED_PIN }}
 
 jobs:
   rust:
@@ -56,31 +63,31 @@ jobs:
             os: windows-2022
             platform: windows
             arch: x86_64
-            artifact: srtla-output-obs32-windows-x64
+            artifact: PlayLink-Smart-obs32-windows-x64
           - name: Linux x86_64
             obs: "32"
             os: ubuntu-24.04
             platform: linux
             arch: x86_64
-            artifact: srtla-output-obs32-linux-x86_64
+            artifact: PlayLink-Smart-obs32-linux-x86_64
           - name: Linux arm64
             obs: "32"
             os: ubuntu-26.04-arm
             platform: linux
             arch: arm64
-            artifact: srtla-output-obs32-linux-arm64
+            artifact: PlayLink-Smart-obs32-linux-arm64
           - name: macOS x86_64
             obs: "32"
             os: macos-15-intel
             platform: macos
             arch: x86_64
-            artifact: srtla-output-obs32-macos-x86_64
+            artifact: PlayLink-Smart-obs32-macos-x86_64
           - name: macOS arm64
             obs: "32"
             os: macos-15
             platform: macos
             arch: arm64
-            artifact: srtla-output-obs32-macos-arm64
+            artifact: PlayLink-Smart-obs32-macos-arm64
           # OBS 33 builds Windows binaries with Visual Studio 2026 / SDK 26100
           # (windows-2025 ships VS 2026) and dropped Ubuntu 24.04 support.
           - name: Windows x64
@@ -88,31 +95,31 @@ jobs:
             os: windows-2025
             platform: windows
             arch: x86_64
-            artifact: srtla-output-obs33-windows-x64
+            artifact: PlayLink-Smart-obs33-windows-x64
           - name: Linux x86_64
             obs: "33"
             os: ubuntu-26.04
             platform: linux
             arch: x86_64
-            artifact: srtla-output-obs33-linux-x86_64
+            artifact: PlayLink-Smart-obs33-linux-x86_64
           - name: Linux arm64
             obs: "33"
             os: ubuntu-26.04-arm
             platform: linux
             arch: arm64
-            artifact: srtla-output-obs33-linux-arm64
+            artifact: PlayLink-Smart-obs33-linux-arm64
           - name: macOS x86_64
             obs: "33"
             os: macos-15-intel
             platform: macos
             arch: x86_64
-            artifact: srtla-output-obs33-macos-x86_64
+            artifact: PlayLink-Smart-obs33-macos-x86_64
           - name: macOS arm64
             obs: "33"
             os: macos-15
             platform: macos
             arch: arm64
-            artifact: srtla-output-obs33-macos-arm64
+            artifact: PlayLink-Smart-obs33-macos-arm64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -358,9 +365,9 @@ jobs:
         run: |
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
-          $plugin = Get-ChildItem build\plugin -Recurse -File -Filter 'srtla-output.dll' |
+          $plugin = Get-ChildItem build\plugin -Recurse -File -Filter 'PlayLink-Smart.dll' |
             Select-Object -First 1
-          if (!$plugin) { throw 'The build did not produce srtla-output.dll' }
+          if (!$plugin) { throw 'The build did not produce PlayLink-Smart.dll' }
           Write-Host "Built $($plugin.FullName)"
       - name: Build Release (POSIX)
         if: matrix.platform != 'windows'
@@ -373,9 +380,9 @@ jobs:
           fi
           cmake --build build --config "$build_config" --parallel
           if [[ '${{ matrix.platform }}' == 'macos' ]]; then
-            plugin_path="$(find build -name 'srtla-output.plugin' -type d -print -quit)"
+            plugin_path="$(find build -name 'PlayLink-Smart.plugin' -type d -print -quit)"
           else
-            plugin_path="$(find build -name 'srtla-output.so' -type f -print -quit)"
+            plugin_path="$(find build -name 'PlayLink-Smart.so' -type f -print -quit)"
           fi
           test -n "$plugin_path"
       - name: Test Release
@@ -405,12 +412,12 @@ jobs:
           }
           $contents = @(tar -tf $archives[0].FullName)
           if ('${{ matrix.obs }}' -eq '32') {
-            $dllPattern = '/obs-plugins/64bit/srtla-output\.dll$'
-            $localePattern = '/data/obs-plugins/srtla-output/locale/en-US\.ini$'
+            $dllPattern = '/obs-plugins/64bit/PlayLink-Smart\.dll$'
+            $localePattern = '/data/obs-plugins/PlayLink-Smart/locale/en-US\.ini$'
           } else {
             # OBS 33+: <plugin>/<plugin>.dll and <plugin>/data/
-            $dllPattern = '/srtla-output/srtla-output\.dll$'
-            $localePattern = '/srtla-output/data/locale/en-US\.ini$'
+            $dllPattern = '/PlayLink-Smart/PlayLink-Smart\.dll$'
+            $localePattern = '/PlayLink-Smart/data/locale/en-US\.ini$'
           }
           if (-not ($contents | Where-Object { $_ -match $dllPattern })) {
             throw 'The Windows package is missing the plugin DLL'
@@ -435,7 +442,7 @@ jobs:
               archive="$(find package -type f -name '*.zip' -print -quit)"
               test -n "$archive"
               unzip -l "$archive" | grep 'install-macos\.command$' > /dev/null
-              unzip -l "$archive" | grep 'srtla-output.plugin/Contents/Resources/locale/en-US.ini' > /dev/null
+              unzip -l "$archive" | grep 'PlayLink-Smart.plugin/Contents/Resources/locale/en-US.ini' > /dev/null
               ;;
             linux)
               archive="$(find package -type f -name '*.tar.gz' -print -quit)"
@@ -445,8 +452,8 @@ jobs:
               else
                 module_dir=obs-modules/plugins
               fi
-              tar -tzf "$archive" | grep "/$module_dir/srtla-output\.so\$" > /dev/null
-              tar -tzf "$archive" | grep "/share/obs/$module_dir/srtla-output/locale/en-US\.ini\$" > /dev/null
+              tar -tzf "$archive" | grep "/$module_dir/PlayLink-Smart\.so\$" > /dev/null
+              tar -tzf "$archive" | grep "/share/obs/$module_dir/PlayLink-Smart/locale/en-US\.ini\$" > /dev/null
               ;;
           esac
       - name: Upload package
@@ -475,7 +482,7 @@ jobs:
             echo "Release tag must be a plain semantic version, got: $GITHUB_REF_NAME" >&2
             exit 1
           fi
-          project_version="$(sed -nE 's/^project\(srtla-output VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          project_version="$(sed -nE 's/^project\(PlayLink-Smart VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
           if [[ "$GITHUB_REF_NAME" != "$project_version" ]]; then
             echo "Tag $GITHUB_REF_NAME does not match project version $project_version" >&2
             exit 1
@@ -483,7 +490,7 @@ jobs:
       - name: Download all native packages
         uses: actions/download-artifact@v8
         with:
-          pattern: srtla-output-*
+          pattern: PlayLink-Smart-*
           path: artifacts
           merge-multiple: true
       - name: Generate checksums
@@ -519,5 +526,5 @@ jobs:
             gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
               --verify-tag \
               --generate-notes \
-              --title "srtla-output $GITHUB_REF_NAME"
+              --title "PlayLink-Smart $GITHUB_REF_NAME"
           fi
