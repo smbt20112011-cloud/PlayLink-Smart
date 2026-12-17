@@ -1,3 +1,30 @@
+# --- PlayLink Smart: build-time server configuration -----------------------
+# Server address, stream ID and passphrase are never shown in the UI. They are
+# injected here, either with -DPLAYLINK_SERVER_URL=... or (preferred in CI) from
+# environment variables backed by GitHub Actions secrets.
+foreach(_pl_var SERVER_URL STREAM_ID PASSPHRASE ADVANCED_PIN LATENCY_MS PBKEYLEN)
+  if(NOT DEFINED PLAYLINK_${_pl_var} AND DEFINED ENV{PLAYLINK_${_pl_var}})
+    set(PLAYLINK_${_pl_var} "$ENV{PLAYLINK_${_pl_var}}")
+  endif()
+endforeach()
+if(NOT PLAYLINK_LATENCY_MS)
+  set(PLAYLINK_LATENCY_MS 2000)
+endif()
+if(NOT PLAYLINK_PBKEYLEN)
+  set(PLAYLINK_PBKEYLEN 16)
+endif()
+foreach(_pl_var SERVER_URL STREAM_ID PASSPHRASE ADVANCED_PIN)
+  set(_pl_value "${PLAYLINK_${_pl_var}}")
+  string(REPLACE "\\" "\\\\" _pl_value "${_pl_value}")
+  string(REPLACE "\"" "\\\"" _pl_value "${_pl_value}")
+  set(PLAYLINK_${_pl_var}_ESC "${_pl_value}")
+endforeach()
+if(NOT PLAYLINK_SERVER_URL)
+  message(WARNING "PLAYLINK_SERVER_URL is empty: the built plugin will refuse to start streaming.")
+endif()
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/branding-config.hpp.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/generated/branding-config.hpp" @ONLY)
+
 if(WIN32)
   set(OBS_SRTLA_NETWORK_MONITOR_SOURCE network-monitor-windows.cpp)
 else()
@@ -25,6 +52,7 @@ add_library(${SRTLA_PLUGIN_NAME} MODULE
 
 target_include_directories(${SRTLA_PLUGIN_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}/generated
   ${CMAKE_CURRENT_SOURCE_DIR}/../engine/include
   ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/irlserver-srt/srtcore
   ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/irlserver-srt/common

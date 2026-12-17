@@ -331,7 +331,7 @@ static SrtlaEngineHandle *create_engine_from_settings(obs_data_t *settings)
 
 static const char *srtla_output_name(void *)
 {
-	return "SRTLA (native)";
+	return "PlayLink Smart";
 }
 
 static void *srtla_output_create(obs_data_t *settings, obs_output_t *output)
@@ -560,7 +560,7 @@ static void signal_fatal_output_on_ui(void *opaque)
 		obs_output_release(task->output);
 		return;
 	}
-	obs_output_set_last_error(task->output, task->error.empty() ? "SRT session failed" : task->error.c_str());
+	obs_output_set_last_error(task->output, task->error.empty() ? "Connection failed" : task->error.c_str());
 	obs_output_signal_stop(task->output, OBS_OUTPUT_ERROR);
 	// obs_output_signal_stop ends the encoder capture, but output-specific
 	// resources are released by the output's stop callback.  Invoke that
@@ -829,7 +829,7 @@ static bool srtla_output_start(void *opaque)
 		return false;
 	}
 	if (data->credential_error) {
-		obs_output_set_last_error(data->output, "SRT passphrase could not be loaded; enter it again");
+		obs_output_set_last_error(data->output, "Server credentials could not be loaded");
 		return false;
 	}
 	std::string capture_error;
@@ -864,16 +864,16 @@ static bool srtla_output_start(void *opaque)
 	data->capture_active.store(false);
 	data->running.store(false);
 	if (!data->engine) {
-		obs_output_set_last_error(data->output, "SRTLA engine initialization failed");
+		obs_output_set_last_error(data->output, "Network engine initialization failed");
 		return false;
 	}
 	if (srtla_engine_start(data->engine) != 0) {
 		const char *engine_error = srtla_engine_last_error(data->engine);
-		obs_output_set_last_error(data->output, engine_error && *engine_error ? engine_error : "SRTLA engine start failed");
+		obs_output_set_last_error(data->output, engine_error && *engine_error ? engine_error : "Network engine start failed");
 		return false;
 	}
 	if (srtla_engine_set_audio_bitrate(data->engine, data->audio_bitrate_bps) != 0) {
-		obs_output_set_last_error(data->output, "SRTLA audio bitrate initialization failed");
+		obs_output_set_last_error(data->output, "Audio bitrate initialization failed");
 		srtla_engine_stop(data->engine);
 		return false;
 	}
@@ -883,13 +883,13 @@ static bool srtla_output_start(void *opaque)
 			data->latency_ms, data->pbkeylen,
 			[data](SrtSession::Status status, const std::string &error) { on_session_status(data, status, error); });
 	} catch (...) {
-		obs_output_set_last_error(data->output, "SRT session allocation failed");
+		obs_output_set_last_error(data->output, "Connection allocation failed");
 		srtla_engine_stop(data->engine);
 		return false;
 	}
 	if (!data->session->start() || !data->session->wait_connected(5000)) {
 		const auto error = data->session->last_error().empty() ?
-			"SRT receiver did not connect within five seconds" : data->session->last_error();
+			"Server did not respond within five seconds" : data->session->last_error();
 		obs_output_set_last_error(data->output, error.c_str());
 		data->session.reset();
 		srtla_engine_stop(data->engine);
@@ -920,7 +920,7 @@ static bool srtla_output_start(void *opaque)
 	}
 	if (srtla_engine_set_video_bitrate(
 		data->engine, static_cast<std::uint64_t>(std::max(1, active_bitrate_kbps)) * 1000ULL) != 0) {
-		obs_output_set_last_error(data->output, "SRTLA video bitrate initialization failed");
+		obs_output_set_last_error(data->output, "Video bitrate initialization failed");
 		data->session.reset();
 		srtla_engine_stop(data->engine);
 		restore_shared_bitrate(data);

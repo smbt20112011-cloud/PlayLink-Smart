@@ -16,7 +16,7 @@
 
 namespace {
 
-constexpr char vendor_name[] = "obs-srtla-output";
+constexpr char vendor_name[] = "playlink-smart";
 
 using RequestCallback = void (*)(obs_data_t *, obs_data_t *, void *);
 

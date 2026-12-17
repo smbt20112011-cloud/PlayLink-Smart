@@ -1,11 +1,12 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 
+#include "branding-config.hpp"
 #include "srtla-dock.hpp"
 #include "srtla-websocket.hpp"
 
 OBS_DECLARE_MODULE()
-OBS_MODULE_USE_DEFAULT_LOCALE("srtla-output", "en-US")
+OBS_MODULE_USE_DEFAULT_LOCALE("PlayLink-Smart", "en-US")
 
 extern struct obs_output_info srtla_output_info;
 
@@ -38,9 +39,14 @@ static void frontend_event(enum obs_frontend_event event, void *)
 	}
 }
 
+MODULE_EXPORT const char *obs_module_name(void)
+{
+	return PLAYLINK_APP_NAME;
+}
+
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Native SRTLA output for OBS";
+	return PLAYLINK_APP_NAME " - smart multi-network streaming for OBS";
 }
 
 bool obs_module_load(void)
@@ -48,7 +54,7 @@ bool obs_module_load(void)
 	obs_register_output(&srtla_output_info);
 	dock = new SrtlaDock();
 	obs_frontend_add_event_callback(frontend_event, nullptr);
-	if (!obs_frontend_add_dock_by_id("srtla-output-dock", "SRTLA Output", dock)) {
+	if (!obs_frontend_add_dock_by_id("srtla-output-dock", PLAYLINK_APP_NAME, dock)) {
 		obs_frontend_remove_event_callback(frontend_event, nullptr);
 		delete dock;
 		dock = nullptr;

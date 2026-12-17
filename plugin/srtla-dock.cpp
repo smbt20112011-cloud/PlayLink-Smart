@@ -2,7 +2,7 @@
 #include "stats-json.hpp"
 
 #include "network-monitor.hpp"
-#include "passphrase-store.hpp"
+#include "branding-config.hpp"
 
 #include <obs.h>
 #include <obs-encoder.h>
@@ -10,6 +10,11 @@
 #include <util/config-file.h>
 
 #include <QCheckBox>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QScrollArea>
+#include <QStackedWidget>
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QFrame>
@@ -76,52 +81,49 @@ QString profile_string(const char *name, const QString &fallback = {})
 	return value ? QString::fromUtf8(value) : fallback;
 }
 
-struct LegacyUrlFields {
-	QString endpoint;
-	QString stream_id;
-	QString passphrase;
-	int latency_ms = 2000;
-	int pbkeylen = 16;
-	bool has_stream_id = false;
-	bool has_passphrase = false;
-	bool has_latency = false;
-	bool has_pbkeylen = false;
-};
-
-LegacyUrlFields parse_legacy_url(const QString &raw)
+QString server_host_from_url(const QString &url)
 {
-	LegacyUrlFields fields;
-	QUrl url(raw);
-	if (!url.isValid() || url.scheme().isEmpty()) {
-		fields.endpoint = raw;
-		return fields;
+	QString rest = url;
+	const int scheme = rest.indexOf(QStringLiteral("://"));
+	if (scheme >= 0)
+		rest.remove(0, scheme + 3);
+	const int suffix = rest.indexOf(QRegularExpression(QStringLiteral("[?/]")));
+	if (suffix >= 0)
+		rest.truncate(suffix);
+	if (rest.startsWith(QLatin1Char('['))) {
+		const int close = rest.indexOf(QLatin1Char(']'));
+		return close > 0 ? rest.mid(1, close - 1) : rest;
 	}
-	fields.endpoint = url.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
-	const QUrlQuery query(url);
-	for (const auto &[key, value] : query.queryItems(QUrl::FullyDecoded)) {
-		if (key == QStringLiteral("streamid") || key == QStringLiteral("stream_id")) {
-			fields.stream_id = value;
-			fields.has_stream_id = true;
-		} else if (key == QStringLiteral("passphrase") || key == QStringLiteral("password")) {
-			fields.passphrase = value;
-			fields.has_passphrase = true;
-		} else if (key == QStringLiteral("latency") || key == QStringLiteral("latency_ms")) {
-			bool ok = false;
-			const auto parsed = value.toInt(&ok);
-			if (ok && parsed >= 120 && parsed <= 60000) {
-				fields.latency_ms = parsed;
-				fields.has_latency = true;
-			}
-		} else if (key == QStringLiteral("pbkeylen")) {
-			bool ok = false;
-			const auto parsed = value.toInt(&ok);
-			if (ok && (parsed == 16 || parsed == 24 || parsed == 32)) {
-				fields.pbkeylen = parsed;
-				fields.has_pbkeylen = true;
-			}
-		}
-	}
-	return fields;
+	const int colon = rest.lastIndexOf(QLatin1Char(':'));
+	if (colon >= 0)
+		rest.truncate(colon);
+	return rest;
+}
+
+// Text that may reach the screen (errors, states, tooltips) is passed through
+// here so the server address, stream ID and protocol names are never shown.
+QString visible_text(QString text)
+{
+	static const QString host = server_host_from_url(QString::fromUtf8(PLAYLINK_SERVER_URL));
+	static const QString streamId = QString::fromUtf8(PLAYLINK_STREAM_ID);
+	if (!host.isEmpty())
+		text.replace(host, QStringLiteral("server"), Qt::CaseInsensitive);
+	static const QRegularExpression serverPort(QStringLiteral(R"(\bserver:\d+\b)"));
+	text.replace(serverPort, QStringLiteral("server"));
+	if (streamId.size() >= 3)
+		text.replace(streamId, QStringLiteral("***"), Qt::CaseInsensitive);
+	static const QRegularExpression address(QStringLiteral(R"(\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b)"));
+	text.replace(address, QStringLiteral("server"));
+	static const QRegularExpression function(QStringLiteral(R"(\bsrt_[a-z_]+\b:?\s*)"),
+		QRegularExpression::CaseInsensitiveOption);
+	text.remove(function);
+	static const QRegularExpression receiver(QStringLiteral(R"(\bSRT(?:LA)?\s+receiver\b)"),
+		QRegularExpression::CaseInsensitiveOption);
+	text.replace(receiver, QStringLiteral("Server"));
+	static const QRegularExpression protocol(QStringLiteral(R"(\bSRT(?:LA)?\b)"),
+		QRegularExpression::CaseInsensitiveOption);
+	text.replace(protocol, QStringLiteral("link"));
+	return text;
 }
 
 bool profile_bool(const char *name, bool fallback)
@@ -144,7 +146,7 @@ void save_profile_config()
 {
 	auto *config = profile_config();
 	if (config && config_save_safe(config, "tmp", nullptr) != CONFIG_SUCCESS)
-		blog(LOG_WARNING, "[srtla-output] Failed to save dock settings");
+		blog(LOG_WARNING, "[PlayLink-Smart] Failed to save dock settings");
 }
 
 bool is_supported_video_codec(const char *codec)
@@ -533,9 +535,59 @@ double abr_sparkline_level(const QString &state)
 SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 {
 	setObjectName(QStringLiteral("SrtlaOutputDock"));
-	auto *layout = new QVBoxLayout(this);
+	auto *rootLayout = new QVBoxLayout(this);
+	rootLayout->setContentsMargins(0, 0, 0, 0);
+	stack_ = new QStackedWidget(this);
+	rootLayout->addWidget(stack_);
+
+	// --- Page 1: simple view (what the end user sees) ---------------------
+	auto *simplePage = new QWidget(stack_);
+	auto *simpleLayout = new QVBoxLayout(simplePage);
+	simpleLayout->setContentsMargins(16, 16, 16, 10);
+	simpleLayout->setSpacing(10);
+	auto *brand = new QLabel(QString::fromUtf8(PLAYLINK_APP_NAME), simplePage);
+	QFont brandFont = brand->font();
+	brandFont.setPointSize(brandFont.pointSize() + 6);
+	brandFont.setWeight(QFont::Bold);
+	brand->setFont(brandFont);
+	brand->setAlignment(Qt::AlignCenter);
+	simpleStatus_ = new QLabel(tr("Ready"), simplePage);
+	QFont statusFont = simpleStatus_->font();
+	statusFont.setPointSize(statusFont.pointSize() + 3);
+	statusFont.setWeight(QFont::DemiBold);
+	simpleStatus_->setFont(statusFont);
+	simpleStatus_->setAlignment(Qt::AlignCenter);
+	simpleDetail_ = new QLabel(simplePage);
+	simpleDetail_->setAlignment(Qt::AlignCenter);
+	simpleDetail_->setWordWrap(true);
+	simpleDetail_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+	simpleStart_ = new QPushButton(tr("Start"), simplePage);
+	simpleStart_->setMinimumHeight(48);
+	QFont startFont = simpleStart_->font();
+	startFont.setPointSize(startFont.pointSize() + 2);
+	startFont.setWeight(QFont::DemiBold);
+	simpleStart_->setFont(startFont);
+	advancedButton_ = new QPushButton(tr("Advanced settings"), simplePage);
+	advancedButton_->setFlat(true);
+	simpleLayout->addStretch(1);
+	simpleLayout->addWidget(brand);
+	simpleLayout->addWidget(simpleStatus_);
+	simpleLayout->addWidget(simpleDetail_);
+	simpleLayout->addSpacing(6);
+	simpleLayout->addWidget(simpleStart_);
+	simpleLayout->addStretch(2);
+	auto *simpleFooter = new QHBoxLayout();
+	simpleFooter->setContentsMargins(0, 0, 0, 0);
+	simpleFooter->addStretch(1);
+	simpleFooter->addWidget(advancedButton_);
+	simpleLayout->addLayout(simpleFooter);
+
+	// --- Page 2: advanced view (encoder, bitrate, network adapters) -------
+	auto *advancedPage = new QWidget();
+	auto *layout = new QVBoxLayout(advancedPage);
 	layout->setContentsMargins(8, 8, 8, 8);
 	layout->setSpacing(6);
+	backButton_ = new QPushButton(tr("← Back"), advancedPage);
 	startStop_ = new QPushButton(tr("Start"), this);
 	state_ = new QLabel(tr("Idle"), this);
 	state_->setStyleSheet(QStringLiteral("font-weight: 600;"));
@@ -547,6 +599,7 @@ SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 	overviewBox->setSpacing(5);
 	auto *statusBar = new QHBoxLayout();
 	statusBar->setContentsMargins(0, 0, 0, 0);
+	statusBar->addWidget(backButton_);
 	statusBar->addWidget(state_);
 	overviewTitle_ = new QLabel(tr("Output overview · last 60 seconds"), overview);
 	statusBar->addStretch(1);
@@ -559,7 +612,7 @@ SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 	overviewLayout_->setHorizontalSpacing(14);
 	overviewLayout_->setVerticalSpacing(5);
 	const std::array<QString, 6> metricNames = {
-		tr("ABR"), tr("RTT / latency"), tr("SRT queue"),
+		tr("ABR"), tr("RTT / latency"), tr("Send queue"),
 		tr("Video"), tr("Target"), tr("Active links")};
 	for (int index = 0; index < static_cast<int>(metricNames.size()); ++index) {
 		auto *tile = new QWidget(overview);
@@ -609,84 +662,34 @@ SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 	bitrateRow->addWidget(maxBitrate_, 1);
 	layout->addLayout(bitrateRow);
 
-	auto *settingsHeader = new QHBoxLayout();
-	settingsHeader->setContentsMargins(0, 0, 0, 0);
-	auto *settingsToggle = new QToolButton(this);
-	settingsToggle->setText(tr("Connection && encoding settings"));
-	settingsToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-	settingsToggle->setArrowType(Qt::RightArrow);
-	settingsToggle->setCheckable(true);
-	settingsToggle->setChecked(false);
-	settingsSummary_ = new QLabel(this);
-	settingsSummary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	settingsHeader->addWidget(settingsToggle);
-	settingsHeader->addWidget(settingsSummary_, 1);
-	layout->addLayout(settingsHeader);
+	auto *encoderTitle = new QLabel(tr("Encoder"), advancedPage);
+	QFont encoderTitleFont = encoderTitle->font();
+	encoderTitleFont.setWeight(QFont::DemiBold);
+	encoderTitle->setFont(encoderTitleFont);
+	layout->addWidget(encoderTitle);
 
-	connectionSettings_ = new QWidget(this);
-	connectionSettings_->setVisible(false);
-	auto *settingsGrid = new QGridLayout(connectionSettings_);
+	auto *encoderBox = new QWidget(advancedPage);
+	auto *settingsGrid = new QGridLayout(encoderBox);
 	settingsGrid->setContentsMargins(0, 0, 0, 2);
 	settingsGrid->setHorizontalSpacing(8);
 	settingsGrid->setVerticalSpacing(4);
-	url_ = new QLineEdit(QStringLiteral("srtla://receiver.example:5000"), connectionSettings_);
-	streamId_ = new QLineEdit(connectionSettings_);
-	passphrase_ = new QLineEdit(connectionSettings_);
-	passphrase_->setEchoMode(QLineEdit::Password);
-	secret_warning_ = new QLabel(tr("Passphrase is stored unencrypted in the OBS profile."), connectionSettings_);
-	secret_warning_->setWordWrap(true);
-	secret_warning_->setStyleSheet(QStringLiteral("color: #b36b00;"));
-	encoderSource_ = new QComboBox(connectionSettings_);
+	encoderSource_ = new QComboBox(encoderBox);
 	encoderSource_->addItem(tr("Streaming"), QStringLiteral("streaming"));
 	encoderSource_->addItem(tr("Recording"), QStringLiteral("recording"));
 	encoderSource_->addItem(tr("Custom"), QStringLiteral("custom"));
-	customVideoEncoder_ = new QComboBox(connectionSettings_);
+	customVideoEncoder_ = new QComboBox(encoderBox);
 	add_encoder_choices(customVideoEncoder_, OBS_ENCODER_VIDEO);
-	customAudioEncoder_ = new QComboBox(connectionSettings_);
+	customAudioEncoder_ = new QComboBox(encoderBox);
 	add_encoder_choices(customAudioEncoder_, OBS_ENCODER_AUDIO);
 	loadProfile();
-	connect(passphrase_, &QLineEdit::textChanged, this, [this] {
-		if (!secret_error_)
-			return;
-		secret_error_ = false;
-		secret_warning_->setText(tr("Passphrase is stored unencrypted in the OBS profile."));
-	});
-	url_->setPlaceholderText(tr("srtla://host:port"));
-	streamId_->setPlaceholderText(tr("Optional"));
-	passphrase_->setPlaceholderText(tr("Optional"));
-	settingsGrid->addWidget(new QLabel(tr("SRTLA URL"), connectionSettings_), 0, 0);
-	settingsGrid->addWidget(url_, 0, 1, 1, 3);
-	settingsGrid->addWidget(new QLabel(tr("Stream ID"), connectionSettings_), 1, 0);
-	settingsGrid->addWidget(streamId_, 1, 1);
-	settingsGrid->addWidget(new QLabel(tr("Passphrase"), connectionSettings_), 1, 2);
-	settingsGrid->addWidget(passphrase_, 1, 3);
-	settingsGrid->addWidget(secret_warning_, 2, 1, 1, 3);
-	settingsGrid->addWidget(new QLabel(tr("Encoder source"), connectionSettings_), 3, 0);
-	settingsGrid->addWidget(encoderSource_, 3, 1);
-	settingsGrid->addWidget(new QLabel(tr("Custom video encoder"), connectionSettings_), 3, 2);
-	settingsGrid->addWidget(customVideoEncoder_, 3, 3);
-	settingsGrid->addWidget(new QLabel(tr("Custom audio encoder"), connectionSettings_), 4, 2);
-	settingsGrid->addWidget(customAudioEncoder_, 4, 3);
-	layout->addWidget(connectionSettings_);
-	auto updateSettingsSummary = [this] {
-		const auto endpoint = url_->text().isEmpty() ? tr("No receiver URL") : url_->text();
-		auto encoder = encoderSource_->currentText();
-		if (encoderSource_->currentData().toString() == QStringLiteral("custom"))
-			encoder += QStringLiteral(" · %1 / %2").arg(customVideoEncoder_->currentText(), customAudioEncoder_->currentText());
-		settingsSummary_->setText(QStringLiteral("%1  ·  %2").arg(endpoint, encoder));
-	};
-	connect(settingsToggle, &QToolButton::toggled, this, [this, settingsToggle](bool expanded) {
-		connectionSettings_->setVisible(expanded);
-		settingsToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
-	});
-	connect(url_, &QLineEdit::textChanged, this, [updateSettingsSummary] { updateSettingsSummary(); });
-	connect(encoderSource_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-		[updateSettingsSummary](int) { updateSettingsSummary(); });
-	connect(customVideoEncoder_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-		[updateSettingsSummary](int) { updateSettingsSummary(); });
-	connect(customAudioEncoder_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-		[updateSettingsSummary](int) { updateSettingsSummary(); });
-	updateSettingsSummary();
+	settingsGrid->addWidget(new QLabel(tr("Encoder source"), encoderBox), 0, 0);
+	settingsGrid->addWidget(encoderSource_, 0, 1);
+	settingsGrid->addWidget(new QLabel(tr("Custom video encoder"), encoderBox), 1, 0);
+	settingsGrid->addWidget(customVideoEncoder_, 1, 1);
+	settingsGrid->addWidget(new QLabel(tr("Custom audio encoder"), encoderBox), 2, 0);
+	settingsGrid->addWidget(customAudioEncoder_, 2, 1);
+	settingsGrid->setColumnStretch(1, 1);
+	layout->addWidget(encoderBox);
 
 	auto *adapterHeader = new QHBoxLayout();
 	adapterHeader->setContentsMargins(0, 0, 0, 0);
@@ -711,7 +714,7 @@ SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 	links_->setColumnCount(9);
 	links_->setHorizontalHeaderLabels({tr("Use"), tr("Adapter / IP"), tr("State"), tr("NAK score\n%"), tr("RTT\nms"), tr("NAK rate\n%"), tr("Offered\nMb/s"), tr("Delivered\nMb/s"), tr("CC target\nMb/s")});
 	links_->horizontalHeaderItem(3)->setToolTip(tr("Network path quality score used by the link scheduler."));
-	links_->horizontalHeaderItem(5)->setToolTip(tr("SRT retransmission-request rate. Requests may be recovered; this is not final packet loss."));
+	links_->horizontalHeaderItem(5)->setToolTip(tr("Retransmission-request rate. Requests may be recovered; this is not final packet loss."));
 	links_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
 	links_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
 	links_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
@@ -834,7 +837,24 @@ SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 	layout->addStretch(1);
 	updateHistoryPanel();
 
-	connect(startStop_, &QPushButton::clicked, this, &SrtlaDock::toggleOutput);
+	// Assemble the stacked pages. The advanced page scrolls in small docks.
+	auto *advancedScroll = new QScrollArea(stack_);
+	advancedScroll->setWidgetResizable(true);
+	advancedScroll->setFrameShape(QFrame::NoFrame);
+	advancedScroll->setWidget(advancedPage);
+	stack_->addWidget(simplePage);
+	stack_->addWidget(advancedScroll);
+	stack_->setCurrentIndex(0);
+	connect(advancedButton_, &QPushButton::clicked, this, &SrtlaDock::showAdvancedPage);
+	connect(backButton_, &QPushButton::clicked, this, &SrtlaDock::showSimplePage);
+	connect(startStop_, &QPushButton::clicked, this, [this] {
+		toggleOutput();
+		syncSimpleView();
+	});
+	connect(simpleStart_, &QPushButton::clicked, this, [this] {
+		toggleOutput();
+		syncSimpleView();
+	});
 	connect(autoBitrate_, &QCheckBox::toggled, this, [this](bool automatic) {
 		manualBitrate_->setDisabled(automatic);
 		if (settings_) {
@@ -887,8 +907,10 @@ SrtlaDock::SrtlaDock(QWidget *parent) : QWidget(parent)
 	connect(timer_, &QTimer::timeout, this, [this] {
 		refreshAdapters();
 		refreshStatus();
+		syncSimpleView();
 	});
 	refreshAdapters();
+	syncSimpleView();
 	timer_->start();
 }
 
@@ -958,7 +980,7 @@ bool SrtlaDock::websocketSetOutputActive(bool active, QString &error)
 		return true;
 	toggleOutput();
 	if (running_ != active) {
-		error = state_ ? state_->text() : tr("Unable to change SRTLA output state.");
+		error = state_ ? state_->text() : tr("Unable to change output state.");
 		return false;
 	}
 	return true;
@@ -1028,34 +1050,11 @@ bool SrtlaDock::websocketSetMaxBitrate(int maxBitrateKbps, QString &error)
 
 void SrtlaDock::loadProfile()
 {
-	secret_error_ = false;
 	selected_.clear();
-	const auto raw_url = profile_string("Url", QStringLiteral("srtla://receiver.example:5000"));
-	const auto legacy = parse_legacy_url(raw_url);
-	url_->setText(legacy.endpoint.isEmpty() ? raw_url : legacy.endpoint);
-	latency_ms_ = profile_int("LatencyMs", legacy.has_latency ? legacy.latency_ms : 2000);
-	pbkeylen_ = profile_int("Pbkeylen", legacy.has_pbkeylen ? legacy.pbkeylen : 16);
-	if (legacy.has_latency)
-		latency_ms_ = legacy.latency_ms;
-	if (legacy.has_pbkeylen)
-		pbkeylen_ = legacy.pbkeylen;
-	QString stream_id = profile_string("StreamId");
-	if (stream_id.isEmpty() && legacy.has_stream_id)
-		stream_id = legacy.stream_id;
-	streamId_->setText(stream_id);
-
-	const auto stored_secret = profile_string("PassphraseSecret");
-	const auto legacy_dpapi = profile_string("PassphraseDpapi");
-	QString passphrase = QString::fromStdString(load_srtla_passphrase(stored_secret.toStdString()));
-	if (!legacy_dpapi.isEmpty() && stored_secret.isEmpty()) {
-		// DPAPI was intentionally removed. Do not attempt to decrypt a value
-		// whose availability and semantics depend on another Windows account.
-		secret_error_ = true;
-		secret_warning_->setText(tr("This profile contains an unsupported encrypted passphrase. Enter it again."));
-	} else if (passphrase.isEmpty() && legacy.has_passphrase) {
-		passphrase = legacy.passphrase;
-	}
-	passphrase_->setText(passphrase);
+	// Server address, stream ID, passphrase, latency and key length come from
+	// the build (branding-config.hpp); they are never read from the profile.
+	latency_ms_ = PLAYLINK_LATENCY_MS;
+	pbkeylen_ = PLAYLINK_PBKEYLEN;
 	select_combo_data(encoderSource_, profile_string("EncoderSource", QStringLiteral("streaming")));
 	select_combo_data(customVideoEncoder_, profile_string("CustomVideoEncoder"));
 	select_combo_data(customAudioEncoder_, profile_string("CustomAudioEncoder"));
@@ -1077,19 +1076,6 @@ void SrtlaDock::loadProfile()
 			break;
 		start = end + 1;
 	}
-	if (legacy.endpoint != raw_url) {
-		// Remove legacy query/fragment material even when an old unsupported
-		// encrypted passphrase exists. If the passphrase needs re-entry, preserve
-		// that state and only clean the URL.
-		if (secret_error_) {
-			if (auto *config = profile_config()) {
-				config_set_string(config, config_section, "Url", legacy.endpoint.toUtf8().constData());
-				save_profile_config();
-			}
-		} else {
-			(void)saveProfile();
-		}
-	}
 }
 
 bool SrtlaDock::saveProfile()
@@ -1097,21 +1083,10 @@ bool SrtlaDock::saveProfile()
 	auto *config = profile_config();
 	if (!config)
 		return false;
-	const auto parsed = parse_legacy_url(url_->text());
-	const auto endpoint = parsed.endpoint.isEmpty() ? url_->text() : parsed.endpoint;
-	if (parsed.has_latency)
-		latency_ms_ = parsed.latency_ms;
-	if (parsed.has_pbkeylen)
-		pbkeylen_ = parsed.pbkeylen;
-	const auto passphrase = passphrase_->text().toUtf8().toStdString();
-	if (!passphrase.empty()) {
-		if (passphrase.size() < 10 || passphrase.size() > 79)
-			return false;
-	}
-	config_set_string(config, config_section, "Url", endpoint.toUtf8().constData());
-	config_set_string(config, config_section, "StreamId", streamId_->text().toUtf8().constData());
-	const auto stored_passphrase = store_srtla_passphrase(passphrase);
-	config_set_string(config, config_section, "PassphraseSecret", stored_passphrase.c_str());
+	// Remove anything a previous version may have stored about the server.
+	config_set_string(config, config_section, "Url", "");
+	config_set_string(config, config_section, "StreamId", "");
+	config_set_string(config, config_section, "PassphraseSecret", "");
 	config_set_string(config, config_section, "PassphraseDpapi", "");
 	config_set_int(config, config_section, "LatencyMs", latency_ms_);
 	config_set_int(config, config_section, "Pbkeylen", pbkeylen_);
@@ -1122,8 +1097,6 @@ bool SrtlaDock::saveProfile()
 	config_set_int(config, config_section, "Bitrate", manualBitrate_->value());
 	config_set_int(config, config_section, "MaxBitrate", maxBitrate_->value());
 	save_profile_config();
-	secret_error_ = false;
-	secret_warning_->setText(tr("Passphrase is stored unencrypted in the OBS profile."));
 	return true;
 }
 
@@ -1434,6 +1407,68 @@ void SrtlaDock::updateHistoryPanel()
 	historyCharts_[2]->setSeries(nak, historyWindowSeconds_);
 }
 
+void SrtlaDock::showSimplePage()
+{
+	advancedUnlocked_ = false;
+	stack_->setCurrentIndex(0);
+}
+
+void SrtlaDock::showAdvancedPage()
+{
+	const QString pin = QString::fromUtf8(PLAYLINK_ADVANCED_PIN);
+	if (!pin.isEmpty() && !advancedUnlocked_) {
+		bool accepted = false;
+		const QString entered = QInputDialog::getText(this, tr("Advanced settings"), tr("Enter PIN"),
+							      QLineEdit::Password, QString(), &accepted);
+		if (!accepted)
+			return;
+		if (entered != pin) {
+			QMessageBox::warning(this, tr("Advanced settings"), tr("Incorrect PIN."));
+			return;
+		}
+		advancedUnlocked_ = true;
+	}
+	stack_->setCurrentIndex(1);
+}
+
+void SrtlaDock::syncSimpleView()
+{
+	if (!simpleStatus_ || !simpleDetail_ || !simpleStart_ || !state_ || !startStop_)
+		return;
+	const QString raw = state_->text();
+	QString label;
+	QString detail;
+	QString color = QStringLiteral("#8a8f98");
+	if (raw.startsWith(QStringLiteral("Error"))) {
+		label = tr("Connection problem");
+		color = QStringLiteral("#d64545");
+		detail = raw.mid(raw.indexOf(QLatin1Char(':')) + 1).trimmed();
+	} else if (!running_) {
+		label = tr("Ready");
+	} else if (raw == QStringLiteral("Live")) {
+		label = tr("Live");
+		color = QStringLiteral("#2e9e6b");
+		detail = tr("Networks: %1 · %2").arg(metricValues_[5]->text(), metricValues_[3]->text());
+	} else if (raw == QStringLiteral("Starting")) {
+		label = tr("Connecting…");
+		color = QStringLiteral("#d49a2a");
+	} else if (raw == QStringLiteral("Reconnecting")) {
+		label = tr("Reconnecting…");
+		color = QStringLiteral("#d49a2a");
+	} else if (raw == QStringLiteral("Waiting for network")) {
+		label = tr("Waiting for network");
+		color = QStringLiteral("#d49a2a");
+	} else {
+		label = raw;
+		color = QStringLiteral("#d49a2a");
+	}
+	simpleStatus_->setText(label);
+	simpleStatus_->setStyleSheet(QStringLiteral("color: %1;").arg(color));
+	simpleDetail_->setText(detail);
+	simpleDetail_->setVisible(!detail.isEmpty());
+	simpleStart_->setText(startStop_->text());
+}
+
 void SrtlaDock::saveSelectedLinks()
 {
 	std::string enabled_links;
@@ -1475,9 +1510,10 @@ void SrtlaDock::onOutputStopped(struct obs_output *output, int code, const QStri
 		detail = tr("output stopped unexpectedly (code %1)").arg(code);
 	stopOutput();
 	if (state_ && !detail.isEmpty()) {
-		state_->setText(tr("Error: %1").arg(detail));
-		state_->setToolTip(detail);
+		state_->setText(tr("Error: %1").arg(visible_text(detail)));
+		state_->setToolTip(visible_text(detail));
 	}
+	syncSimpleView();
 }
 
 void SrtlaDock::toggleOutput()
@@ -1487,6 +1523,13 @@ void SrtlaDock::toggleOutput()
 		return;
 	}
 
+	const std::string server_url = PLAYLINK_SERVER_URL;
+	const std::string server_passphrase = PLAYLINK_PASSPHRASE;
+	if (server_url.empty() ||
+	    (!server_passphrase.empty() && (server_passphrase.size() < 10 || server_passphrase.size() > 79))) {
+		state_->setText(tr("Error: this build has no valid server configuration"));
+		return;
+	}
 	if (!settings_)
 		settings_ = obs_data_create();
 
@@ -1551,30 +1594,11 @@ void SrtlaDock::toggleOutput()
 		return;
 	}
 
-	if (secret_error_) {
-		if (custom_encoder)
-			obs_encoder_release(video_encoder);
-		if (custom_encoder && audio_encoder)
-			obs_encoder_release(audio_encoder);
-		if (source_output)
-			obs_output_release(source_output);
-		state_->setText(tr("Error: passphrase could not be loaded; enter it again"));
-		return;
-	}
-	if (!saveProfile()) {
-		if (custom_encoder)
-			obs_encoder_release(video_encoder);
-		if (custom_encoder && audio_encoder)
-			obs_encoder_release(audio_encoder);
-		if (source_output)
-			obs_output_release(source_output);
-		state_->setText(tr("Error: passphrase could not be saved"));
-		return;
-	}
-	obs_data_set_string(settings_, "url", parse_legacy_url(url_->text()).endpoint.toUtf8().constData());
-	obs_data_set_string(settings_, "stream_id", streamId_->text().toUtf8().constData());
+	(void)saveProfile();
+	obs_data_set_string(settings_, "url", server_url.c_str());
+	obs_data_set_string(settings_, "stream_id", PLAYLINK_STREAM_ID);
 	obs_data_set_string(settings_, "passphrase_dpapi", "");
-	obs_data_set_string(settings_, "passphrase_secret", passphrase_->text().toUtf8().constData());
+	obs_data_set_string(settings_, "passphrase_secret", server_passphrase.c_str());
 	obs_data_set_string(settings_, "passphrase", "");
 	std::string enabled_links;
 	for (const auto &[id, enabled] : selected_) {
@@ -1600,7 +1624,7 @@ void SrtlaDock::toggleOutput()
 		obs_data_set_string(settings_, "audio_codec", obs_encoder_get_codec(audio_encoder));
 
 	if (!output_)
-		output_ = obs_output_create("srtla_output", "SRTLA Output", settings_, nullptr);
+		output_ = obs_output_create("srtla_output", PLAYLINK_APP_NAME, settings_, nullptr);
 	if (!output_) {
 		if (custom_encoder)
 			obs_encoder_release(video_encoder);
@@ -1630,8 +1654,8 @@ void SrtlaDock::toggleOutput()
 		// A failed start must release the output and its encoder references.
 		// Keep the diagnostic visible after stopOutput resets the dock state.
 		stopOutput();
-		state_->setText(tr("Error: %1").arg(detail));
-		state_->setToolTip(detail);
+		state_->setText(tr("Error: %1").arg(visible_text(detail)));
+		state_->setToolTip(visible_text(detail));
 		return;
 	}
 	running_ = true;
@@ -1724,17 +1748,17 @@ void SrtlaDock::refreshStatus()
 	appendMetric(4, targetValue);
 	appendMetric(5, active);
 	metricValues_[0]->setText(abr_sparkline_label(abrState));
-	metricValues_[0]->setToolTip(abrState);
+	metricValues_[0]->setToolTip(visible_text(abrState));
 	metricValues_[1]->setText(srtReady ? QStringLiteral("%1 / %2").arg(root.value(QStringLiteral("srt_rtt_ms")).toInteger()).arg(root.value(QStringLiteral("srt_latency_ms")).toInteger()) : QStringLiteral("--"));
-	metricValues_[1]->setToolTip(tr("Measured SRT RTT / configured latency, in milliseconds"));
+	metricValues_[1]->setToolTip(tr("Measured RTT / configured latency, in milliseconds"));
 	metricValues_[2]->setText(srtReady ? tr("%1 pkt · %2 ms").arg(root.value(QStringLiteral("srt_send_buffer_packets")).toInteger()).arg(root.value(QStringLiteral("srt_send_buffer_ms")).toInteger()) : QStringLiteral("--"));
-	metricValues_[2]->setToolTip(tr("Current SRT sender queue: packet count and time"));
+	metricValues_[2]->setToolTip(tr("Current send queue: packet count and time"));
 	metricValues_[3]->setText(QStringLiteral("%1 Mb/s").arg(videoValue, 0, 'f', 1));
 	metricValues_[4]->setText(QStringLiteral("%1 Mb/s").arg(targetValue, 0, 'f', 1));
 	metricValues_[5]->setText(tr("%1 / %2").arg(active).arg(links.size()));
 	metricValues_[5]->setToolTip(tr("Active network paths / all configured paths"));
 	updateOverviewSparklines();
-	metricSparklines_[0]->setToolTip(tr("Queue thresholds L/H/S: %1/%2/%3 packets | RTT grow below: %4 ms | RTT reduce above: %5 ms | SRT estimate: %6 kb/s | send: %7 kb/s | link capacity: %8 kb/s | offered: %9 kb/s | delivered: %10 kb/s | retransmissions: %11% | sender loss: %12 | dropped: %13 bytes")
+	metricSparklines_[0]->setToolTip(tr("Queue thresholds L/H/S: %1/%2/%3 packets | RTT grow below: %4 ms | RTT reduce above: %5 ms | estimate: %6 kb/s | send: %7 kb/s | link capacity: %8 kb/s | offered: %9 kb/s | delivered: %10 kb/s | retransmissions: %11% | sender loss: %12 | dropped: %13 bytes")
 		.arg(root.value(QStringLiteral("abr_queue_light_packets")).toInteger())
 		.arg(root.value(QStringLiteral("abr_queue_heavy_packets")).toInteger())
 		.arg(root.value(QStringLiteral("abr_queue_severe_packets")).toInteger())
@@ -1749,9 +1773,9 @@ void SrtlaDock::refreshStatus()
 		.arg(root.value(QStringLiteral("srt_sender_loss_packets")).toInteger())
 		.arg(root.value(QStringLiteral("srt_dropped_bytes")).toInteger()));
 	const auto state = root.value(QStringLiteral("state")).toString(active > 0 ? tr("Live") : tr("Waiting for network"));
-	state_->setText(state);
+	state_->setText(visible_text(state));
 	const auto error = root.value(QStringLiteral("error")).toString();
-	state_->setToolTip(error);
+	state_->setToolTip(visible_text(error));
 	updateHistoryPanel();
 	const auto vendorStatus = websocketStatusJson();
 	if (!vendorStatus.isEmpty())
