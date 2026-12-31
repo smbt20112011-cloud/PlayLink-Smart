@@ -207,7 +207,8 @@ pub(super) fn rebuild_uplink_socket(
     // the harder reset of the two.
     seq_tracker.remove_connection(conn.conn_id);
     // Don't reset connection_established_ms for reconnections — only set on REG3.
-    conn.mark_reconnect_success();
+    // Opening a local socket does not confirm registration with the receiver.
+    // The REG3 handler clears the retry backoff after peer confirmation.
     conn.reconnection.reset_startup_grace(now);
     Ok(())
 }

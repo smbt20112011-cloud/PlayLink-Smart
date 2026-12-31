@@ -1217,17 +1217,13 @@ impl SrtlaConnection {
     #[inline(always)]
     pub fn is_timed_out(&self, now_ms: u64) -> bool {
         let now = now_ms;
-        // During initial registration (not yet connected), allow grace period
+        // Allow registration to complete after both initial socket creation
+        // and reconnection. A previously connected link also needs this grace.
         if !self.connected {
-            // If this connection was never established (connection_established_ms == 0),
-            // check if we're still within the startup grace period
-            if self.reconnection.connection_established_ms == 0
-                && now < self.reconnection.startup_grace_deadline_ms
-            {
+            if now < self.reconnection.startup_grace_deadline_ms {
                 return false;
             }
-            // After grace period, or for connections that were previously established,
-            // if we've never received anything or haven't received in a while, consider it timed out
+            // Retry if registration did not produce a recent response.
             return self
                 .last_received
                 .is_none_or(|lr| now.saturating_sub(lr) >= self.conn_timeout_ms);
@@ -1427,8 +1423,8 @@ impl SrtlaConnection {
     /// Reset connection state after the shell replaced this link's socket.
     /// Full reset: clears all state including congestion/bitrate stats. `now`
     /// is the injected clock (was an ambient `now_ms()` read). Socket creation
-    /// and the `mark_reconnect_success`/grace-reset bookkeeping live in the
-    /// shell's `reconnect_uplink`.
+    /// and grace-reset bookkeeping live in the shell's `reconnect_uplink`.
+    /// Retry backoff is retained until the peer confirms registration.
     pub fn reset_for_reconnect(&mut self, now: u64) {
         self.last_received = None;
         self.reset_core_state();
@@ -1439,9 +1435,8 @@ impl SrtlaConnection {
         self.bitrate.reset(now);
         self.delivered_bitrate.reset(now);
 
-        // Reset reconnection tracking
+        // Preserve the failure count until REG3 confirms registration.
         self.reconnection.last_reconnect_attempt_ms = now;
-        self.reconnection.reconnect_failure_count = 0;
     }
 }
 

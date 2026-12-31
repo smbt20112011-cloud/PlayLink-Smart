@@ -2,8 +2,8 @@ use tracing::{debug, info};
 
 use super::STARTUP_GRACE_MS;
 const BASE_RECONNECT_DELAY_MS: u64 = 5000;
-const MAX_BACKOFF_DELAY_MS: u64 = 120_000;
-const MAX_BACKOFF_COUNT: u32 = 5;
+const MAX_BACKOFF_DELAY_MS: u64 = 30_000;
+const MAX_BACKOFF_COUNT: u32 = 3;
 
 /// Reconnection state and backoff tracking
 #[derive(Debug, Clone, Default)]
@@ -17,7 +17,10 @@ pub struct ReconnectionState {
 impl ReconnectionState {
     /// Calculate backoff delay based on failure count.
     fn backoff_delay(&self) -> u64 {
-        let capped_failures = self.reconnect_failure_count.min(MAX_BACKOFF_COUNT);
+        let capped_failures = self
+            .reconnect_failure_count
+            .saturating_sub(1)
+            .min(MAX_BACKOFF_COUNT);
         let delay = BASE_RECONNECT_DELAY_MS.saturating_mul(1u64 << capped_failures);
         delay.min(MAX_BACKOFF_DELAY_MS)
     }
@@ -70,9 +73,33 @@ impl ReconnectionState {
             info!("{}: Reconnection successful, resetting backoff", label);
             self.reconnect_failure_count = 0;
         }
+        self.last_reconnect_attempt_ms = 0;
     }
 
     pub fn reset_startup_grace(&mut self, now: u64) {
         self.startup_grace_deadline_ms = now + STARTUP_GRACE_MS;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delays_are_bounded_and_success_clears_them() {
+        let mut state = ReconnectionState {
+            connection_established_ms: 1,
+            ..Default::default()
+        };
+        let mut now = 1_000;
+        for delay in [5_000, 10_000, 20_000, 30_000, 30_000] {
+            state.record_attempt("test", now);
+            assert!(!state.should_attempt_reconnect(now + delay - 1));
+            assert!(state.should_attempt_reconnect(now + delay));
+            now += delay;
+        }
+        state.mark_success("test");
+        assert_eq!(state.reconnect_failure_count, 0);
+        assert!(state.should_attempt_reconnect(now));
     }
 }
