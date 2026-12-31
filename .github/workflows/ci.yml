@@ -58,12 +58,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Windows x64
-            obs: "32"
-            os: windows-2022
-            platform: windows
-            arch: x86_64
-            artifact: PlayLink-Smart-obs32-windows-x64
           - name: Linux x86_64
             obs: "32"
             os: ubuntu-24.04
@@ -90,12 +84,6 @@ jobs:
             artifact: PlayLink-Smart-obs32-macos-arm64
           # OBS 33 builds Windows binaries with Visual Studio 2026 / SDK 26100
           # (windows-2025 ships VS 2026) and dropped Ubuntu 24.04 support.
-          - name: Windows x64
-            obs: "33"
-            os: windows-2025
-            platform: windows
-            arch: x86_64
-            artifact: PlayLink-Smart-obs33-windows-x64
           - name: Linux x86_64
             obs: "33"
             os: ubuntu-26.04
@@ -464,11 +452,374 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  native-windows:
+    name: OBS ${{ matrix.obs }} plugin (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            obs: "32"
+            os: windows-2022
+            platform: windows
+            arch: x86_64
+            artifact: PlayLink-Smart-obs32-windows-x64
+          - name: Windows x64
+            obs: "33"
+            os: windows-2025
+            platform: windows
+            arch: x86_64
+            artifact: PlayLink-Smart-obs33-windows-x64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      # The v2 action line is kept for OBS 32 so its toolchain (VS 2022
+      # generator chosen by this workflow) stays unchanged.  OBS 33 needs the
+      # v3 line, which provisions the OBS 33 SDK and its VS 2026 generator.
+      - name: Provision OBS 32 development environment
+        id: obs-deps-32
+        if: matrix.obs == '32' && (matrix.platform != 'linux' || matrix.arch != 'arm64')
+        uses: norihiro/obs-studio-devel-action@4d9bd843ff3f720432ccab26bf913f1435bc6618
+        with:
+          obs: ${{ matrix.obs }}
+          qt: true
+          arch: ${{ matrix.arch }}
+      - name: Provision OBS 33 development environment
+        id: obs-deps-33
+        if: matrix.obs == '33' && (matrix.platform != 'linux' || matrix.arch != 'arm64')
+        uses: norihiro/obs-studio-devel-action@85c32ef8fe72a23836e91f8ce87c29a17097a3f8
+        with:
+          obs: ${{ matrix.obs }}
+          qt: true
+          arch: ${{ matrix.arch }}
+      - name: Collect OBS development environment outputs
+        id: obs-deps
+        if: matrix.platform != 'linux' || matrix.arch != 'arm64'
+        shell: bash
+        env:
+          OPTIONS_32: ${{ steps.obs-deps-32.outputs.PLUGIN_CMAKE_OPTIONS }}
+          OPTIONS_33: ${{ steps.obs-deps-33.outputs.PLUGIN_CMAKE_OPTIONS }}
+          OPTIONS_PS_32: ${{ steps.obs-deps-32.outputs.PLUGIN_CMAKE_OPTIONS_PS }}
+          OPTIONS_PS_33: ${{ steps.obs-deps-33.outputs.PLUGIN_CMAKE_OPTIONS_PS }}
+          DEPLOYMENT_32: ${{ steps.obs-deps-32.outputs.MACOSX_DEPLOYMENT_TARGET }}
+          DEPLOYMENT_33: ${{ steps.obs-deps-33.outputs.MACOSX_DEPLOYMENT_TARGET }}
+        run: |
+          set -euo pipefail
+          if [[ '${{ matrix.obs }}' == '33' ]]; then
+            options="$OPTIONS_33" options_ps="$OPTIONS_PS_33" deployment="$DEPLOYMENT_33"
+          else
+            options="$OPTIONS_32" options_ps="$OPTIONS_PS_32" deployment="$DEPLOYMENT_32"
+          fi
+          {
+            echo "PLUGIN_CMAKE_OPTIONS=$options"
+            echo "PLUGIN_CMAKE_OPTIONS_PS=$options_ps"
+            echo "MACOSX_DEPLOYMENT_TARGET=$deployment"
+          } >> "$GITHUB_OUTPUT"
+      - name: Provision OBS 32 development environment (Linux arm64)
+        if: matrix.obs == '32' && matrix.platform == 'linux' && matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            libavcodec-dev \
+            libavdevice-dev \
+            libavfilter-dev \
+            libavformat-dev \
+            libavutil-dev \
+            libmbedtls-dev \
+            libobs-dev \
+            libsimde-dev \
+            libswresample-dev \
+            libswscale-dev \
+            ninja-build \
+            obs-studio \
+            pkg-config \
+            qt6-base-dev
+          obs_version="$(dpkg-query -W -f='${Version}' obs-studio)"
+          case "$obs_version" in
+            32.*) ;;
+            *)
+              echo "Expected OBS 32 on the arm64 runner, found $obs_version" >&2
+              exit 1
+              ;;
+          esac
+      # Neither Ubuntu 26.04 (OBS 32) nor the OBS PPA (amd64 only) provides an
+      # OBS 33 SDK for arm64, so build libobs and the frontend API from the
+      # tagged OBS source.  The UI, core modules and scripting are disabled;
+      # only the SDK headers, libraries and CMake packages are needed.
+      - name: Install OBS 33 SDK build dependencies (Linux arm64)
+        if: matrix.obs == '33' && matrix.platform == 'linux' && matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            extra-cmake-modules \
+            git \
+            libavcodec-dev \
+            libavdevice-dev \
+            libavfilter-dev \
+            libavformat-dev \
+            libavutil-dev \
+            libdrm-dev \
+            libegl-dev \
+            libgl-dev \
+            libglib2.0-dev \
+            libjansson-dev \
+            libmbedtls-dev \
+            libpulse-dev \
+            libsimde-dev \
+            libswresample-dev \
+            libswscale-dev \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb-xinput-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            uthash-dev \
+            uuid-dev \
+            zlib1g-dev
+      - name: Restore OBS 33 SDK (Linux arm64)
+        id: obs-sdk-cache
+        if: matrix.obs == '33' && matrix.platform == 'linux' && matrix.arch == 'arm64'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/obs-sdk
+          key: obs-sdk-${{ env.OBS33_SOURCE_VERSION }}-${{ matrix.os }}-v1
+      - name: Build OBS 33 SDK (Linux arm64)
+        if: matrix.obs == '33' && matrix.platform == 'linux' && matrix.arch == 'arm64' && steps.obs-sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          OBS_SDK_PREFIX: ${{ runner.temp }}/obs-sdk
+          OBS_SOURCE_DIR: ${{ runner.temp }}/obs-studio
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$OBS33_SOURCE_VERSION" \
+            https://github.com/obsproject/obs-studio.git "$OBS_SOURCE_DIR"
+          cmake -S "$OBS_SOURCE_DIR" -B "$OBS_SOURCE_DIR/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OBS_SDK_PREFIX" \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+            -DOBS_VERSION_OVERRIDE="$OBS33_SOURCE_VERSION" \
+            -DENABLE_FRONTEND=OFF \
+            -DENABLE_CORE_MODULES=OFF \
+            -DENABLE_SCRIPTING=OFF
+          cmake --build "$OBS_SOURCE_DIR/build" --parallel
+          cmake --install "$OBS_SOURCE_DIR/build"
+      - name: Use OBS 33 SDK (Linux arm64)
+        if: matrix.obs == '33' && matrix.platform == 'linux' && matrix.arch == 'arm64'
+        shell: bash
+        env:
+          OBS_SDK_PREFIX: ${{ runner.temp }}/obs-sdk
+        run: |
+          set -euo pipefail
+          config="$(find "$OBS_SDK_PREFIX" -name 'libobsConfigVersion.cmake' -print -quit)"
+          test -n "$config"
+          find "$OBS_SDK_PREFIX" -name 'obs-frontend-apiConfig.cmake' -print -quit | grep . > /dev/null
+          grep -E 'PACKAGE_VERSION "33\.' "$config" > /dev/null || {
+            echo "Expected an OBS 33 SDK, found:" >&2
+            grep 'PACKAGE_VERSION "' "$config" >&2
+            exit 1
+          }
+          echo "CMAKE_PREFIX_PATH=$OBS_SDK_PREFIX" >> "$GITHUB_ENV"
+      - name: Install mbedTLS development package (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            libavcodec-dev \
+            libavdevice-dev \
+            libavfilter-dev \
+            libavformat-dev \
+            libavutil-dev \
+            libmbedtls-dev \
+            libswresample-dev \
+            libswscale-dev
+      - name: Configure Release build
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          OBS_PLUGIN_CMAKE_OPTIONS_PS: ${{ steps.obs-deps.outputs.PLUGIN_CMAKE_OPTIONS_PS }}
+        run: |
+          $cmakeArgs = @(
+            '-S', '.',
+            '-B', 'build',
+            '-DOBS_SRTLA_OBS_VERSION_MAJOR=${{ matrix.obs }}',
+            '-DOBS_SRTLA_BUILD_TESTS=ON',
+            '-DOBS_SRTLA_BUILD_VENDOR_SRT=ON',
+            '-DOBS_SRTLA_REQUIRE_PLUGIN=ON'
+          )
+          # The OBS 33 action options contain a quoted generator name
+          # (-G "Visual Studio 18 2026"), so split on whitespace outside
+          # double quotes and strip the quotes.
+          $obsOptions = $env:OBS_PLUGIN_CMAKE_OPTIONS_PS
+          $obsArgs = @([regex]::Matches($obsOptions, '"[^"]*"|\S+') |
+            ForEach-Object { $_.Value.Trim('"') })
+          if ($obsArgs -notcontains '-G') {
+            $cmakeArgs += @('-G', 'Visual Studio 17 2022', '-A', 'x64')
+          }
+          cmake @cmakeArgs @obsArgs
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+      - name: Configure Release build (POSIX)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake_args=(
+            -S .
+            -B build
+            -DOBS_SRTLA_OBS_VERSION_MAJOR=${{ matrix.obs }}
+            -DOBS_SRTLA_BUILD_TESTS=ON
+            -DOBS_SRTLA_BUILD_VENDOR_SRT=ON
+            -DOBS_SRTLA_REQUIRE_PLUGIN=ON
+          )
+          if [[ '${{ matrix.platform }}' == 'macos' ]]; then
+            deployment_target='${{ steps.obs-deps.outputs.MACOSX_DEPLOYMENT_TARGET }}'
+            if [[ -z "$deployment_target" ]]; then
+              if [[ '${{ matrix.obs }}' == '33' ]]; then
+                deployment_target=13.0
+              else
+                deployment_target=12.0
+              fi
+            fi
+            cmake_args+=(
+              -G Xcode
+              -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="$deployment_target"
+            )
+          else
+            cmake_args+=(
+              -G Ninja
+              -DCMAKE_BUILD_TYPE=Release
+            )
+          fi
+          cmake "${cmake_args[@]}" ${{ steps.obs-deps.outputs.PLUGIN_CMAKE_OPTIONS }}
+      - name: Build Release
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+          $plugin = Get-ChildItem build\plugin -Recurse -File -Filter 'PlayLink-Smart.dll' |
+            Select-Object -First 1
+          if (!$plugin) { throw 'The build did not produce PlayLink-Smart.dll' }
+          Write-Host "Built $($plugin.FullName)"
+      - name: Build Release (POSIX)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_config=Release
+          if [[ '${{ matrix.platform }}' == 'macos' ]]; then
+            build_config=RelWithDebInfo
+          fi
+          cmake --build build --config "$build_config" --parallel
+          if [[ '${{ matrix.platform }}' == 'macos' ]]; then
+            plugin_path="$(find build -name 'PlayLink-Smart.plugin' -type d -print -quit)"
+          else
+            plugin_path="$(find build -name 'PlayLink-Smart.so' -type f -print -quit)"
+          fi
+          test -n "$plugin_path"
+      - name: Test Release
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Release tests failed' }
+      - name: Test Release (POSIX)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          build_config=Release
+          if [[ '${{ matrix.platform }}' == 'macos' ]]; then
+            build_config=RelWithDebInfo
+          fi
+          ctest --test-dir build -C "$build_config" --output-on-failure
+      - name: Package Release
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          cpack -B package --config build\CPackConfig.cmake -C Release
+          if ($LASTEXITCODE -ne 0) { throw 'Release packaging failed' }
+          $archives = @(Get-ChildItem package -File -Filter '*.zip')
+          if ($archives.Count -ne 1) {
+            throw "Expected one release ZIP, found $($archives.Count)"
+          }
+          $contents = @(tar -tf $archives[0].FullName)
+          if ('${{ matrix.obs }}' -eq '32') {
+            $dllPattern = '/obs-plugins/64bit/PlayLink-Smart\.dll$'
+            $localePattern = '/data/obs-plugins/PlayLink-Smart/locale/en-US\.ini$'
+          } else {
+            # OBS 33+: <plugin>/<plugin>.dll and <plugin>/data/
+            $dllPattern = '/PlayLink-Smart/PlayLink-Smart\.dll$'
+            $localePattern = '/PlayLink-Smart/data/locale/en-US\.ini$'
+          }
+          if (-not ($contents | Where-Object { $_ -match $dllPattern })) {
+            throw 'The Windows package is missing the plugin DLL'
+          }
+          if (-not ($contents | Where-Object { $_ -match $localePattern })) {
+            throw 'The Windows package is missing locale data'
+          }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $archives[0].FullName |
+            Format-List
+      - name: Package Release (POSIX)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_config=Release
+          if [[ '${{ matrix.platform }}' == 'macos' ]]; then
+            build_config=RelWithDebInfo
+          fi
+          cpack -B package --config build/CPackConfig.cmake -C "$build_config"
+          case '${{ matrix.platform }}' in
+            macos)
+              archive="$(find package -type f -name '*.zip' -print -quit)"
+              test -n "$archive"
+              unzip -l "$archive" | grep 'install-macos\.command$' > /dev/null
+              unzip -l "$archive" | grep 'PlayLink-Smart.plugin/Contents/Resources/locale/en-US.ini' > /dev/null
+              ;;
+            linux)
+              archive="$(find package -type f -name '*.tar.gz' -print -quit)"
+              test -n "$archive"
+              if [[ '${{ matrix.obs }}' == '32' ]]; then
+                module_dir=obs-plugins
+              else
+                module_dir=obs-modules/plugins
+              fi
+              tar -tzf "$archive" | grep "/$module_dir/PlayLink-Smart\.so\$" > /dev/null
+              tar -tzf "$archive" | grep "/share/obs/$module_dir/PlayLink-Smart/locale/en-US\.ini\$" > /dev/null
+              ;;
+          esac
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: package/*
+          if-no-files-found: error
+          retention-days: 14
+
   windows-installer:
     name: Windows installer
     needs:
       - rust
-      - native-plugin
+      - native-windows
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
@@ -533,6 +884,8 @@ jobs:
     needs:
       - rust
       - native-plugin
+      - native-windows
+      - windows-installer
     runs-on: ubuntu-latest
     permissions:
       contents: write
