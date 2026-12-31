@@ -464,6 +464,69 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows-installer:
+    name: Windows installer
+    needs:
+      - rust
+      - native-plugin
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download OBS 32 Windows package
+        uses: actions/download-artifact@v8
+        with:
+          name: PlayLink-Smart-obs32-windows-x64
+          path: downloads/obs32
+      - name: Download OBS 33 Windows package
+        uses: actions/download-artifact@v8
+        with:
+          name: PlayLink-Smart-obs33-windows-x64
+          path: downloads/obs33
+      - name: Prepare installer payloads
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($major in @(32, 33)) {
+            $archives = @(Get-ChildItem "downloads/obs$major" -File -Filter '*.zip')
+            if ($archives.Count -ne 1) { throw "Expected one OBS $major ZIP" }
+            $expanded = "expanded/obs$major"
+            Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $expanded
+            $dlls = @(Get-ChildItem $expanded -Recurse -File -Filter 'PlayLink-Smart.dll')
+            if ($dlls.Count -ne 1) { throw "Expected one OBS $major plugin DLL" }
+            $root = if ($major -eq 32) {
+              $dlls[0].Directory.Parent.Parent.FullName
+            } else {
+              $dlls[0].Directory.Parent.FullName
+            }
+            $dest = "installer/payload/obs$major"
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            Copy-Item -Path "$root/*" -Destination $dest -Recurse -Force
+            $locale = @(Get-ChildItem $dest -Recurse -File -Filter 'en-US.ini')
+            if (!$locale.Count) { throw "OBS $major locale missing" }
+          }
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path $compiler)) { throw 'ISCC.exe not found' }
+          $match = [regex]::Match((Get-Content -Raw CMakeLists.txt), 'project\(PlayLink-Smart VERSION ([0-9]+\.[0-9]+\.[0-9]+)')
+          if (!$match.Success) { throw 'Project version not found' }
+          $version = $match.Groups[1].Value
+          & $compiler "/DAppVersion=$version" 'installer/PlayLink-Smart.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: PlayLink-Smart-Windows-Installer
+          path: installer/Output/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: Publish GitHub release
     if: github.ref_type == 'tag'
